@@ -1,0 +1,80 @@
+name: x - Destroy infrastructure - Dev
+on: workflow_dispatch
+env:
+  AWS_REGION: eu-west-2
+  ENVIRONMENT: dev
+  TERRAGRUNT_FOLDER: terragrunt/aws/accounts/ew-ss-dev-acc_069082606602/eu-west-2/bastionservices/dev
+  tf_version: '1.5.2'
+  tg_version: '0.48.1'
+#on:
+#  push:
+#    branches:
+#      - 'main'
+#    paths-ignore:
+#      - 'README.md'
+#      - '.devcontainer/**'
+#      - '.vscode/**'
+
+concurrency: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  destroy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    name: Destroy
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          role-session-name: deploy-role-session
+          aws-region: ${{env.AWS_REGION}}
+
+      # - name: Run Checkov
+      #   uses: bridgecrewio/checkov-action@master
+      #   continue-on-error: true
+      #   with:
+      #     directory: ${{env.TERRAGRUNT_FOLDER}}
+      #     framework : terraform
+
+      - name: Setup Terragrunt
+        run: |
+          sudo wget -q -O /bin/terragrunt "https://github.com/gruntwork-io/terragrunt/releases/download/v${{env.tg_version}}/terragrunt_linux_amd64"
+          sudo chmod +x /bin/terragrunt
+          terragrunt -v  
+      - name: 'Terragrunt Plan Destroy'
+        working-directory: ${{env.TERRAGRUNT_FOLDER}}
+        run: |
+          git config --global url.git@github.com:emisgroup.insteadOf https://github.com/emisgroup
+          eval `ssh-agent -s`
+          ssh-add - <<< '${{ secrets.GH_DEPLOY_KEY }}'
+          git config -l
+          terragrunt run-all plan -destroy --terragrunt-exclude-dir iam/
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          DEPLOYER_ROLE_ARN: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          ENVIRONMENT: ${{ env.ENVIRONMENT }}
+      - name: 'Terragrunt Destroy'
+        working-directory: ${{env.TERRAGRUNT_FOLDER}}
+        run: |
+          git config --global url.git@github.com:emisgroup.insteadOf https://github.com/emisgroup
+          eval `ssh-agent -s`
+          ssh-add - <<< '${{ secrets.GH_DEPLOY_KEY }}'
+          git config -l
+          terragrunt run-all destroy --auto-approve --terragrunt-non-interactive --terragrunt-exclude-dir iam/
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          DEPLOYER_ROLE_ARN: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          ENVIRONMENT: ${{ env.ENVIRONMENT }}

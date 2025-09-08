@@ -1,0 +1,59 @@
+name: stg - Pull Request
+on:
+  pull_request:
+    branches:
+      - "main"
+env:
+  AWS_REGION: eu-west-2
+  ENVIRONMENT: stg
+  TERRAGRUNT_FOLDER: terragrunt/aws/accounts/ew-ss-stg-acc_329248232378/eu-west-2/bastionservices/stg
+  tf_version: '1.5.2'
+  tg_version: '0.48.1'
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    environment:
+      name: stg
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: terraform
+        uses: hashicorp/setup-terraform@v3
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          role-session-name: deploy-role-session
+          aws-region: ${{env.AWS_REGION}}
+
+      - uses: navikt/github-app-token-generator@v1
+        id: get-token
+        with:
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.APP_ID }}
+
+      - name: Setup Terragrunt
+        run: |
+          sudo wget -q -O /bin/terragrunt "https://github.com/gruntwork-io/terragrunt/releases/download/v${{env.tg_version}}/terragrunt_linux_amd64"
+          sudo chmod +x /bin/terragrunt
+          terragrunt -v  
+      - name: 'Terragrunt Plan'
+        working-directory: ${{env.TERRAGRUNT_FOLDER}}
+        run: |
+          git config --global url."https://token:${GH_TOKEN}@github.com/emisgroup".insteadOf "https://github.com/emisgroup"
+          git config -l
+          terragrunt run-all plan --terragrunt-exclude-dir additionalrouting/
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          DEPLOYER_ROLE_ARN: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          ENVIRONMENT: ${{ env.ENVIRONMENT }}
+          GH_TOKEN: ${{ steps.get-token.outputs.token }}

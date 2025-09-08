@@ -1,0 +1,120 @@
+name: Deploy infrastructure - dev
+on: 
+ workflow_dispatch:
+ schedule:
+    - cron:  '0 0 11 * *'
+env:
+  AWS_REGION: eu-west-2
+  ENVIRONMENT: dev
+  TERRAGRUNT_FOLDER: terragrunt/aws/accounts/ew-ss-dev-acc_069082606602/eu-west-2/bastionservices/dev
+  tf_version: '1.5.2'
+  tg_version: '0.48.1'
+  PD_NUMBER: "BAS"                                               # Server Identifier
+  NAME_PREFIX: "DVEUW2"                                          # Bastion hostname prefix
+  FULL_DOMAIN_NAME: dev.shared-services.emis-web.com 
+#on:
+#  push:
+#    branches:
+#      - 'main'
+#    paths-ignore:
+#      - 'README.md'
+#      - '.devcontainer/**'
+#      - '.vscode/**'
+
+concurrency: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    name: Deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: terraform
+        uses: hashicorp/setup-terraform@v3
+  
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          role-session-name: deploy-role-session
+          aws-region: ${{env.AWS_REGION}}
+
+      - uses: navikt/github-app-token-generator@v1
+        id: get-token
+        with:
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.APP_ID }}
+
+      # - name: Run Checkov
+      #   uses: bridgecrewio/checkov-action@master
+      #   continue-on-error: true
+      #   with:
+      #     directory: ${{env.TERRAGRUNT_FOLDER}}
+      #     framework : terraform
+
+      - name: Setup Terragrunt
+        run: |
+          sudo wget -q -O /bin/terragrunt "https://github.com/gruntwork-io/terragrunt/releases/download/v${{env.tg_version}}/terragrunt_linux_amd64"
+          sudo chmod +x /bin/terragrunt
+          terragrunt -v  
+      # - name: 'Terragrunt Plan'
+      #   working-directory: ${{env.TERRAGRUNT_FOLDER}}
+      #   run: |
+      #     git config --global url."https://token:${GH_TOKEN}@github.com/emisgroup".insteadOf "https://github.com/emisgroup"
+      #     git config -l
+      #     terragrunt run-all plan --terragrunt-exclude-dir additionalrouting/
+      #   env:
+      #     AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      #     DEPLOYER_ROLE_ARN: ${{ secrets.DEPLOYER_ROLE_ARN }}
+      #     AWS_REGION: ${{ env.AWS_REGION }}
+      #     ENVIRONMENT: ${{ env.ENVIRONMENT }}
+      #     GH_TOKEN: ${{ steps.get-token.outputs.token }}
+      - name: 'Terragrunt Apply'
+        working-directory: ${{env.TERRAGRUNT_FOLDER}}
+        run: |
+          git config --global url."https://token:${GH_TOKEN}@github.com/emisgroup".insteadOf "https://github.com/emisgroup"
+          git config -l
+          terragrunt run-all apply --auto-approve --terragrunt-non-interactive
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          DEPLOYER_ROLE_ARN: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          ENVIRONMENT: ${{ env.ENVIRONMENT }}
+          GH_TOKEN: ${{ steps.get-token.outputs.token }}
+  # map_instances_to_ad_group:
+  #   if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+  #   runs-on: ["self-hosted", "dev"]
+  #   needs: [deploy]
+  #   environment:
+  #     name: dev
+  #   strategy:
+  #     max-parallel: 1
+  #     matrix:
+  #       hosts: ["GEN01", "MIG01", "DBA01"]
+  #   steps:
+  #     - name: Git config
+  #       run: |
+  #         git config --system core.longpaths true
+  #     - name: Checkout Code
+  #       uses: actions/checkout@v3.5.2
+  #       with:
+  #         submodules: true
+  #         token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+  #     - name: run-actions
+  #       uses: ./github-runner/actions/Bastion/map_bastions_to_ad_group
+  #       with:
+  #         name-prefix: ${{ env.NAME_PREFIX }}
+  #         pd-number: ${{ env.PD_NUMBER }}
+  #         server-hostname: ${{ matrix.hosts }}
+  #         full-domain-name: ${{ env.FULL_DOMAIN_NAME }}

@@ -1,0 +1,242 @@
+name: Configure Bastions - stg
+on: workflow_dispatch
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  PD_NUMBER: "BAS" # Server Identifier
+  NAME_PREFIX: "STEUW2" # Bastion hostname prefix
+  ENVIRONMENT_TYPE: "EM" # EM:EMIS
+  CROWDSTRIKE_INSTALL_PATH: "C:\\Agents\\Crowdstrike.exe" # Crowdstrike Installation Path
+  NESSUS_INSTALL_PATH: "C:\\Agents\\NessusAgent.msi" # Nessus Installation Path
+  PROXY_HOSTNAME: "185.46.212.92" # Proxy Hostname
+  PROXY_PORT: "443" # Proxy Port
+  AWS_REGION: "eu-west-2" # AWS Region
+  FULL_DOMAIN_NAME: stg.shared-services.emis-web.com # domain bastions are on
+  DM_GROUP: "EMISSTGSS\\migration-users" # Migration Team AD User Group
+
+jobs:
+  map_instances_to_ad_group:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ["self-hosted", "stg"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Git config
+        run: |
+          git config --system core.longpaths true
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: run-actions
+        uses: ./github-runner/actions/Bastion/map_bastions_to_ad_group
+        with:
+          name-prefix: ${{ env.NAME_PREFIX }}
+          pd-number: ${{ env.PD_NUMBER }}
+          server-hostname: ${{ matrix.hosts }}
+          full-domain-name: ${{ env.FULL_DOMAIN_NAME }}
+
+  dm_perms:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ["self-hosted", "stg"]
+    needs: ["map_instances_to_ad_group"]
+    environment:
+      name: stg
+    strategy:
+      matrix:
+        hosts: ["MIG01"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: dm_perms
+        uses: ./github-runner/actions/Bastion/dm_perms
+        with:
+          group-name: ${{ env.DM_GROUP }}
+          server-name: ${{ env.NAME_PREFIX }}${{ env.PD_NUMBER }}${{ matrix.hosts }}
+
+  rename_nics:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: ["dm_perms"]
+    runs-on: ["self-hosted", "stg"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: run-actions
+        uses: ./github-runner/actions/PD/rename_nic
+        with:
+          name-prefix: ${{ env.NAME_PREFIX }}
+          pd-number: ${{ env.PD_NUMBER }}
+          full-domain-name: ${{ env.FULL_DOMAIN_NAME }}
+          server-hostname: ${{ matrix.hosts }}
+
+  install_nessus:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ["self-hosted", "stg"]
+    needs: ["rename_nics"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: install_nessus
+        uses: ./github-runner/actions/Bastion/install_nessus
+        with:
+          name-prefix: ${{ env.NAME_PREFIX }}
+          pd-number: ${{ env.PD_NUMBER }}
+          full-domain-name: ${{ env.FULL_DOMAIN_NAME }}
+          server-hostname: ${{ matrix.hosts }}
+          install-source: ${{ env.NESSUS_INSTALL_PATH }}
+          key: ${{ secrets.NESSUS_KEY }}
+          proxy-hostname: ${{ env.PROXY_HOSTNAME }}
+          proxy-port: ${{ env.PROXY_PORT }}
+
+  install_crowdstrike:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ["self-hosted", "stg"]
+    needs: ["install_nessus"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: install_crowdstrike
+        uses: ./github-runner/actions/install_crowdstrike
+        with:
+          name-prefix: ${{ env.NAME_PREFIX }}
+          pd-number: ${{ env.PD_NUMBER }}
+          full-domain-name: ${{ env.FULL_DOMAIN_NAME }}
+          server-hostname: ${{ matrix.hosts }}
+          environment-type: ${{ env.ENVIRONMENT_TYPE }}
+          server-type: "BAS"
+          install-source: ${{ env.CROWDSTRIKE_INSTALL_PATH }}
+          cid: ${{ secrets.CROWDSTRIKE_CID }}
+
+  install_datadog:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: ["install_crowdstrike"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          role-session-name: deploy-role-session
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: navikt/github-app-token-generator@v1.2.0
+        id: get-token
+        with:
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.APP_ID }}
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: install_datadog
+        uses: ./github-runner/actions/install_datadog
+        with:
+          server-name: ${{ env.NAME_PREFIX }}${{ env.PD_NUMBER }}${{ matrix.hosts }}
+
+  configure_wsus:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: ["install_datadog"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          role-session-name: deploy-role-session
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: navikt/github-app-token-generator@v1.2.0
+        id: get-token
+        with:
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.APP_ID }}
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: configure_wsus
+        uses: ./github-runner/actions/configure_wsus
+        with:
+          server-name: ${{ env.NAME_PREFIX }}${{ env.PD_NUMBER }}${{ matrix.hosts }}
+
+  install_wsus:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: ["configure_wsus"]
+    environment:
+      name: stg
+    strategy:
+      max-parallel: 3
+      matrix:
+        hosts: ["GEN01", "GEN02", "MIG01", "DBA01"]
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOYER_ROLE_ARN }}
+          role-session-name: deploy-role-session
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: navikt/github-app-token-generator@v1.2.0
+        id: get-token
+        with:
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.APP_ID }}
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.RUNNER_BEARER_TOKEN }}
+      - name: install_wsus
+        uses: ./github-runner/actions/install_wsus
+        with:
+          server-name: ${{ env.NAME_PREFIX }}${{ env.PD_NUMBER }}${{ matrix.hosts }}
